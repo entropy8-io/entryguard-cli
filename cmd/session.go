@@ -300,14 +300,21 @@ func resolveSessionID(client *api.Client, input string) (string, error) {
 	}
 }
 
-// printAccessTokens lists the tokens for forward-auth policies that need a sign-in.
+// printAccessTokens lists the tokens for forward-auth policies that need a sign-in. Tunnel tokens
+// are not printed: "eg connect" starts its own session and uses them itself.
 func printAccessTokens(s *api.Session) {
-	if len(s.AccessTokens) == 0 {
+	var headerTokens []api.AccessToken
+	for _, t := range s.AccessTokens {
+		if !t.IsTunnel() {
+			headerTokens = append(headerTokens, t)
+		}
+	}
+	if len(headerTokens) == 0 {
 		return
 	}
 	fmt.Println()
 	fmt.Println("Access tokens (send as the X-EntryGuard-Token header; valid until the session ends):")
-	for _, t := range s.AccessTokens {
+	for _, t := range headerTokens {
 		fmt.Printf("  %s: %s\n", t.ResourceName, t.Token)
 	}
 }

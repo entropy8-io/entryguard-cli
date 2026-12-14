@@ -105,7 +105,16 @@ type AccessToken struct {
 	ResourceID   string `json:"resourceId"`
 	ResourceName string `json:"resourceName"`
 	Token        string `json:"token"`
+	// Type is "forward_auth" (send the token as X-EntryGuard-Token) or "tunnel" (what "eg connect"
+	// presents to the edge). Servers before tunnel tokens existed send no type: forward auth.
+	Type string `json:"type,omitempty"`
+	// ConnectURL and TargetPort come with tunnel tokens only.
+	ConnectURL string `json:"connectUrl,omitempty"`
+	TargetPort int    `json:"targetPort,omitempty"`
 }
+
+// IsTunnel reports whether the token opens a tunnel through "eg connect".
+func (t AccessToken) IsTunnel() bool { return t.Type == "tunnel" }
 
 type StartSessionRequest struct {
 	DurationHours   *int   `json:"durationHours,omitempty"`
