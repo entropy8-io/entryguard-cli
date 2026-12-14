@@ -87,6 +87,33 @@ docker_manifests:
       - "ghcr.io/entropy8-io/eg-agent:latest-amd64"
       - "ghcr.io/entropy8-io/eg-agent:latest-arm64"
 
+# Homebrew formula, kept in this repository (Formula/entryguard.rb) so the release workflow's own
+# token can update it. Users tap the repository by URL:
+#   brew tap entropy8-io/entryguard https://github.com/entropy8-io/entryguard-io-cli
+#   brew install entryguard
+# Named "entryguard" because homebrew-core already has an unrelated "eg".
+brews:
+  - name: entryguard
+    ids:
+      - eg-archive
+    repository:
+      owner: entropy8-io
+      name: entryguard-io-cli
+    directory: Formula
+    commit_author:
+      name: mh-e8io
+      email: noreply@entryguard.io
+    commit_msg_template: "Homebrew formula for eg {{ .Tag }}"
+    homepage: "https://entryguard.io"
+    description: "CLI for EntryGuard: time-limited, audited access to cloud and private infrastructure"
+    license: "Apache-2.0"
+    conflicts:
+      - eg
+    install: |
+      bin.install "eg"
+    test: |
+      system "#{bin}/eg", "--version"
+
 checksum:
   name_template: "checksums.txt"
 
