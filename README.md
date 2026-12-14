@@ -18,6 +18,12 @@ brew tap entropy8-io/entryguard https://github.com/entropy8-io/entryguard-io-cli
 brew install entryguard
 ```
 
+Homebrew 7 and later only loads formulas from taps you have approved. If the install is refused with "untrusted tap", approve this one and run the install again:
+
+```bash
+brew trust entropy8-io/entryguard
+```
+
 The formula is called `entryguard` because Homebrew already has an unrelated `eg`; the two cannot be installed together. The command it installs is `eg`.
 
 ### Download a release
