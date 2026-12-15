@@ -87,18 +87,19 @@ docker_manifests:
       - "ghcr.io/entropy8-io/eg-agent:latest-amd64"
       - "ghcr.io/entropy8-io/eg-agent:latest-arm64"
 
-# Homebrew formula, kept in this repository (Formula/entryguard.rb) so the release workflow's own
-# token can update it. Users tap the repository by URL:
-#   brew tap entropy8-io/entryguard https://github.com/entropy8-io/entryguard-io-cli
-#   brew install entryguard
+# Homebrew formula, published to the tap repository entropy8-io/homebrew-tap:
+#   brew install entropy8-io/tap/entryguard
 # Named "entryguard" because homebrew-core already has an unrelated "eg".
+# Pushing to another repository needs its own token (secret HOMEBREW_TAP_TOKEN, contents: write
+# on the tap only); the workflow's built-in token cannot.
 brews:
   - name: entryguard
     ids:
       - eg-archive
     repository:
       owner: entropy8-io
-      name: entryguard-io-cli
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
     directory: Formula
     commit_author:
       name: mh-e8io
@@ -127,4 +128,4 @@ changelog:
 release:
   github:
     owner: entropy8-io
-    name: entryguard-io-cli
+    name: entryguard-cli

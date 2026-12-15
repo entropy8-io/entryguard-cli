@@ -14,25 +14,24 @@ Full documentation: <https://docs.entryguard.io>
 ### Homebrew (macOS and Linux)
 
 ```bash
-brew tap entropy8-io/entryguard https://github.com/entropy8-io/entryguard-io-cli
-brew install entryguard
-```
-
-Homebrew 7 and later only loads formulas from taps you have approved. If the install is refused with "untrusted tap", approve this one and run the install again:
-
-```bash
-brew trust entropy8-io/entryguard
+brew install entropy8-io/tap/entryguard
 ```
 
 The formula is called `entryguard` because Homebrew already has an unrelated `eg`; the two cannot be installed together. The command it installs is `eg`.
 
+Homebrew 7 and later only loads formulas from taps you have approved. If the install is refused with "untrusted tap", approve this one and run the install again:
+
+```bash
+brew trust entropy8-io/tap
+```
+
 ### Download a release
 
-Archives for macOS, Linux and Windows are on the [Releases](https://github.com/entropy8-io/entryguard-io-cli/releases) page, with a `checksums.txt` for each release.
+Archives for macOS, Linux and Windows are on the [Releases](https://github.com/entropy8-io/entryguard-cli/releases) page, with a `checksums.txt` for each release.
 
 ```bash
 # macOS, Apple Silicon
-curl -sL https://github.com/entropy8-io/entryguard-io-cli/releases/latest/download/eg_darwin_arm64.tar.gz | tar xz
+curl -sL https://github.com/entropy8-io/entryguard-cli/releases/latest/download/eg_darwin_arm64.tar.gz | tar xz
 sudo mv eg /usr/local/bin/
 ```
 
@@ -43,8 +42,8 @@ Other platforms: replace the file name with `eg_darwin_amd64.tar.gz`, `eg_linux_
 Requires Go 1.25 or later.
 
 ```bash
-git clone https://github.com/entropy8-io/entryguard-io-cli.git
-cd entryguard-io-cli
+git clone https://github.com/entropy8-io/entryguard-cli.git
+cd entryguard-cli
 make build         # ./eg
 make build-agent   # ./eg-agent
 ```
