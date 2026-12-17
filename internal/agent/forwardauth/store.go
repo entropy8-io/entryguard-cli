@@ -6,8 +6,12 @@ package forwardauth
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -44,6 +48,17 @@ type Policy struct {
 	Mode       string     `json:"mode"`
 	Hosts      []string   `json:"hosts"`
 	Identities []Identity `json:"identities"`
+	// HeaderRules are shared secrets that let a caller without a session through.
+	HeaderRules []HeaderRule `json:"headerRules"`
+}
+
+// HeaderRule admits a request that carries header Name with the value whose SHA-256 is ValueSHA256
+// (lower-case hex). EntryGuard never sends the value itself. ExpiresAt is nil for no expiry.
+type HeaderRule struct {
+	Label       string     `json:"label"`
+	Name        string     `json:"name"`
+	ValueSHA256 string     `json:"valueSha256"`
+	ExpiresAt   *time.Time `json:"expiresAt"`
 }
 
 // Identity is a session whose access token may pass the policy until ExpiresAt.
@@ -78,10 +93,19 @@ type Decision struct {
 	ResourceID string
 	// User is the signed-in email when a token was accepted.
 	User string
+	// HeaderRule is the label of the header rule that let the request through, when nothing else did.
+	HeaderRule string
 }
 
 type compiledEntry struct {
 	prefix    netip.Prefix
+	expiresAt time.Time // zero = never
+}
+
+type compiledHeaderRule struct {
+	label     string
+	name      string // canonical form, as http.Header keys it
+	hash      [sha256.Size]byte
 	expiresAt time.Time // zero = never
 }
 
@@ -92,6 +116,7 @@ type compiledPolicy struct {
 	mode         string
 	resourceID   string
 	identities   map[string]Identity // by session id
+	headerRules  []compiledHeaderRule
 }
 
 // Store holds the last allowlists received and decides from them. Safe for concurrent use.
@@ -197,9 +222,24 @@ func (s *Store) Replace(policies []Policy, now time.Time) (skipped []string) {
 			}
 			cp.entries = append(cp.entries, ce)
 		}
+		for _, h := range p.HeaderRules {
+			raw, err := hex.DecodeString(h.ValueSHA256)
+			name := http.CanonicalHeaderKey(h.Name)
+			if err != nil || len(raw) != sha256.Size || name == "" {
+				skipped = append(skipped, p.Name+": header rule "+h.Label)
+				continue
+			}
+			ch := compiledHeaderRule{label: h.Label, name: name}
+			copy(ch.hash[:], raw)
+			if h.ExpiresAt != nil {
+				ch.expiresAt = *h.ExpiresAt
+			}
+			cp.headerRules = append(cp.headerRules, ch)
+		}
 		// Two resources must not share a name; if they ever do, their ranges add up
 		if existing, ok := compiled[p.Name]; ok {
 			cp.entries = append(existing.entries, cp.entries...)
+			cp.headerRules = append(existing.headerRules, cp.headerRules...)
 		}
 		compiled[p.Name] = cp
 	}
@@ -236,9 +276,15 @@ func (s *Store) Decide(policy string, addr netip.Addr, now time.Time) Decision {
 	return s.DecideRequest(policy, addr, true, "", now)
 }
 
-// DecideRequest answers one authorization request. haveAddr is false when the gateway sent no
-// usable client address; token is the access token from the cookie or header, or "".
+// DecideRequest answers one authorization request that carries no headers to match header rules against.
 func (s *Store) DecideRequest(policy string, addr netip.Addr, haveAddr bool, token string, now time.Time) Decision {
+	return s.DecideHTTP(policy, addr, haveAddr, token, nil, now)
+}
+
+// DecideHTTP answers one authorization request. haveAddr is false when the gateway sent no usable
+// client address; token is the access token from the cookie or header, or ""; header holds the
+// request headers the gateway forwarded, for the policy's header rules.
+func (s *Store) DecideHTTP(policy string, addr netip.Addr, haveAddr bool, token string, header http.Header, now time.Time) Decision {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -259,30 +305,44 @@ func (s *Store) DecideRequest(policy string, addr netip.Addr, haveAddr bool, tok
 	}
 
 	addrOK := haveAddr && p.addressAllowed(addr.Unmap(), now)
+	rule, headerOK := p.headerAllowed(header, now)
 	if p.mode == ModeIP {
-		if !haveAddr {
-			return Decision{Status: http.StatusForbidden, Reason: ReasonNoClientIP}
-		}
 		if addrOK {
 			return Decision{Allowed: true, Status: http.StatusOK, Reason: ReasonAllowed}
+		}
+		if headerOK {
+			// The header stands in for the address, so a missing client address does not matter
+			return Decision{Allowed: true, Status: http.StatusOK, Reason: ReasonAllowed, HeaderRule: rule}
+		}
+		if !haveAddr {
+			return Decision{Status: http.StatusForbidden, Reason: ReasonNoClientIP}
 		}
 		return Decision{Status: http.StatusForbidden, Reason: ReasonNotAllowed}
 	}
 
 	user, signedIn := s.signedIn(p, token, now)
-	allowed := false
+	// A header rule stands in for the sign-in. In "both" the address is still required: otherwise
+	// one shared secret would turn the strictest mode into the weakest.
+	allowed, withoutHeader := false, false
 	switch p.mode {
 	case ModeIdentity:
-		allowed = signedIn
+		withoutHeader = signedIn
+		allowed = signedIn || headerOK
 	case ModeEither:
-		allowed = addrOK || signedIn
+		withoutHeader = addrOK || signedIn
+		allowed = withoutHeader || headerOK
 	case ModeBoth:
-		allowed = addrOK && signedIn
+		withoutHeader = addrOK && signedIn
+		allowed = addrOK && (signedIn || headerOK)
 	}
 	if allowed {
-		return Decision{Allowed: true, Status: http.StatusOK, Reason: ReasonAllowed, User: user, ResourceID: p.resourceID}
+		d := Decision{Allowed: true, Status: http.StatusOK, Reason: ReasonAllowed, User: user, ResourceID: p.resourceID}
+		if !withoutHeader {
+			d.HeaderRule = rule
+		}
+		return d
 	}
-	if !signedIn {
+	if !signedIn && !headerOK {
 		// A sign-in would help, unless "both" also needs an address this client does not have
 		if p.mode != ModeBoth || addrOK {
 			return Decision{Status: http.StatusUnauthorized, Reason: ReasonSignInRequired, SignIn: true, ResourceID: p.resourceID}
@@ -292,6 +352,33 @@ func (s *Store) DecideRequest(policy string, addr netip.Addr, haveAddr bool, tok
 		return Decision{Status: http.StatusForbidden, Reason: ReasonNoClientIP}
 	}
 	return Decision{Status: http.StatusForbidden, Reason: ReasonNotAllowed}
+}
+
+// headerAllowed reports whether the request carries a header that one of the policy's rules
+// accepts, and that rule's label. Only hashes are compared, in constant time.
+func (p compiledPolicy) headerAllowed(header http.Header, now time.Time) (string, bool) {
+	if len(p.headerRules) == 0 || len(header) == 0 {
+		return "", false
+	}
+	hashed := map[string][][sha256.Size]byte{} // per header name, so each value is hashed once
+	for _, rule := range p.headerRules {
+		if !rule.expiresAt.IsZero() && !now.Before(rule.expiresAt) {
+			continue // expired locally, even if EntryGuard has not told us yet
+		}
+		sums, done := hashed[rule.name]
+		if !done {
+			for _, value := range header[rule.name] {
+				sums = append(sums, sha256.Sum256([]byte(strings.TrimSpace(value))))
+			}
+			hashed[rule.name] = sums
+		}
+		for _, sum := range sums {
+			if subtle.ConstantTimeCompare(sum[:], rule.hash[:]) == 1 {
+				return rule.label, true
+			}
+		}
+	}
+	return "", false
 }
 
 func (p compiledPolicy) addressAllowed(addr netip.Addr, now time.Time) bool {

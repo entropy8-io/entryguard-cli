@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -25,8 +28,11 @@ type Server struct {
 	httpServer *http.Server
 	allowed    atomic.Int64
 	denied     atomic.Int64
-	now        func() time.Time
-	signIn     SignInOptions // zero Exchanger: sign-in policies refuse without redirecting
+	// byHeaderRule counts, per "policy/label", the requests a header rule let through this minute
+	byHeaderRuleMu sync.Mutex
+	byHeaderRule   map[string]int64
+	now            func() time.Time
+	signIn         SignInOptions // zero Exchanger: sign-in policies refuse without redirecting
 }
 
 // EnableSignIn lets browsers sign in to policies in a sign-in mode.
@@ -103,13 +109,16 @@ func (s *Server) handleAuthz(w http.ResponseWriter, r *http.Request) {
 	if haveAddr {
 		body.ClientIP = addr.String()
 	}
-	decision := s.store.DecideRequest(policy, addr, haveAddr, tokenFrom(r, policy), s.now())
+	decision := s.store.DecideHTTP(policy, addr, haveAddr, tokenFrom(r, policy), r.Header, s.now())
 
 	body.Allowed = decision.Allowed
 	body.Reason = decision.Reason
 	switch {
 	case decision.Allowed:
 		s.allowed.Add(1)
+		if decision.HeaderRule != "" {
+			s.countHeaderRule(policy, decision.HeaderRule)
+		}
 	default:
 		s.denied.Add(1)
 		switch decision.Reason {
@@ -148,6 +157,31 @@ func (s *Server) handleAuthz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-EntryGuard-Decision", decision.Reason)
 	w.WriteHeader(decision.Status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// countHeaderRule notes that a header rule admitted a request; the per-minute summary reports it,
+// so a leaked value shows up in the log under the label of the rule it belongs to.
+func (s *Server) countHeaderRule(policy, label string) {
+	s.byHeaderRuleMu.Lock()
+	if s.byHeaderRule == nil {
+		s.byHeaderRule = map[string]int64{}
+	}
+	s.byHeaderRule[policy+"/"+label]++
+	s.byHeaderRuleMu.Unlock()
+}
+
+// takeHeaderRuleCounts returns and resets the per-rule counts, as sorted "policy/label=n" pairs.
+func (s *Server) takeHeaderRuleCounts() []string {
+	s.byHeaderRuleMu.Lock()
+	counts := s.byHeaderRule
+	s.byHeaderRule = nil
+	s.byHeaderRuleMu.Unlock()
+	lines := make([]string, 0, len(counts))
+	for key, n := range counts {
+		lines = append(lines, fmt.Sprintf("%q=%d", key, n))
+	}
+	sort.Strings(lines)
+	return lines
 }
 
 // maxDenyLogsPerMinute keeps a scan from flooding the log; the per-minute summary still counts everything.
@@ -210,6 +244,9 @@ func (s *Server) logCounters() {
 		allowed, denied := s.allowed.Swap(0), s.denied.Swap(0)
 		if allowed+denied > 0 {
 			log.Printf("[forward-auth] last minute: %d allowed, %d denied", allowed, denied)
+		}
+		if rules := s.takeHeaderRuleCounts(); len(rules) > 0 {
+			log.Printf("[forward-auth] last minute: allowed by header rule (policy/label): %s", strings.Join(rules, ", "))
 		}
 	}
 }
