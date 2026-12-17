@@ -5,21 +5,21 @@
 class Entryguard < Formula
   desc "CLI for EntryGuard: time-limited, audited access to cloud and private infrastructure"
   homepage "https://entryguard.io"
-  version "0.10.1"
+  version "0.11.0"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.10.1/eg_darwin_amd64.tar.gz"
-      sha256 "1aaca659fa9e57718e4d62846e5273a45e694ee26e198af7113044681553e409"
+      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.11.0/eg_darwin_amd64.tar.gz"
+      sha256 "4ece31bad9292386d549d736ff683a7f2d820134d63c403efd8086840d005c0c"
 
       define_method(:install) do
         bin.install "eg"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.10.1/eg_darwin_arm64.tar.gz"
-      sha256 "eca8861f4b4ddd18bb1b1cd9ed7ec7ed62cfda8f087c7d5b412e62789bbb2b39"
+      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.11.0/eg_darwin_arm64.tar.gz"
+      sha256 "41b7e0a1baf6cdfcf55492c5fa188acfe3705bd6df7de2dd66dbf5913c8a8eca"
 
       define_method(:install) do
         bin.install "eg"
@@ -29,15 +29,15 @@ class Entryguard < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.10.1/eg_linux_amd64.tar.gz"
-      sha256 "f1966c02eee681f80c0660b83735701bfdc324d564aae984f087881cb44b736c"
+      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.11.0/eg_linux_amd64.tar.gz"
+      sha256 "392d5360110f1cbc40120ec5200b59111d92b10c8c6c47557c9f4ce6df40d6f6"
       define_method(:install) do
         bin.install "eg"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.10.1/eg_linux_arm64.tar.gz"
-      sha256 "a6fb6d3478d1bac26108f92b1f11228e9f1dbbaba9ecc01f5239c2fd7fa416b1"
+      url "https://github.com/entropy8-io/entryguard-io-cli/releases/download/v0.11.0/eg_linux_arm64.tar.gz"
+      sha256 "a4c09f5add408a5c8d6b6a1251fce891511211926e9b2887753a7dc55acd1686"
       define_method(:install) do
         bin.install "eg"
       end
