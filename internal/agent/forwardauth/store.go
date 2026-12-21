@@ -27,6 +27,8 @@ const (
 	ReasonNoClientIP    = "no_client_ip"
 	// ReasonSignInRequired: the policy needs an EntryGuard sign-in and the request had no valid one
 	ReasonSignInRequired = "sign_in_required"
+	// ReasonBlocked: the address is on a blocklist attached to the policy. Nothing overrides it.
+	ReasonBlocked = "blocked"
 )
 
 // Modes a policy can be in.
@@ -35,6 +37,8 @@ const (
 	ModeIdentity = "identity"
 	ModeEither   = "either"
 	ModeBoth     = "both"
+	// ModeOpen admits every address that no blocklist of the policy refuses (public sites).
+	ModeOpen = "open"
 )
 
 // Policy is one forward-auth resource as EntryGuard sends it.
@@ -50,6 +54,15 @@ type Policy struct {
 	Identities []Identity `json:"identities"`
 	// HeaderRules are shared secrets that let a caller without a session through.
 	HeaderRules []HeaderRule `json:"headerRules"`
+	// BlocklistIDs name the blocklists (PoliciesResponse.Blocklists) whose addresses are refused first.
+	BlocklistIDs []string `json:"blocklistIds"`
+}
+
+// Blocklist is a set of ranges that policies refuse whatever else a request presents. EntryGuard
+// sends each list once, however many policies use it, already merged into as few ranges as possible.
+type Blocklist struct {
+	ID      string  `json:"id"`
+	Entries []Entry `json:"entries"`
 }
 
 // HeaderRule admits a request that carries header Name with the value whose SHA-256 is ValueSHA256
@@ -80,6 +93,7 @@ type PoliciesResponse struct {
 	Version     string       `json:"version"`
 	Policies    []Policy     `json:"policies"`
 	SigningKeys []SigningKey `json:"signingKeys"`
+	Blocklists  []Blocklist  `json:"blocklists"`
 }
 
 // Decision is the answer to one authorization request.
@@ -117,6 +131,76 @@ type compiledPolicy struct {
 	resourceID   string
 	identities   map[string]Identity // by session id
 	headerRules  []compiledHeaderRule
+	// blocklists are shared between the policies that use the same list
+	blocklists []*prefixSet
+	// missingBlocklist is true when the policy names a list EntryGuard did not send: the copy is
+	// inconsistent, and a policy that cannot tell who is blocked must not admit anyone on trust
+	missingBlocklist bool
+}
+
+// prefixSet answers "is this address inside any of thousands of ranges" without scanning them:
+// one map lookup per prefix length that occurs in the set, and real lists use only a few lengths.
+type prefixSet struct {
+	ranges  map[netip.Prefix]time.Time // zero = never expires
+	lengths [2][]int                   // prefix lengths present, IPv4 and IPv6
+}
+
+func newPrefixSet(entries []Entry, label string) (*prefixSet, []string) {
+	set := &prefixSet{ranges: make(map[netip.Prefix]time.Time, len(entries))}
+	var skipped []string
+	seen := [2]map[int]bool{{}, {}}
+	for _, e := range entries {
+		prefix, err := parsePrefix(e.CIDR)
+		if err != nil {
+			skipped = append(skipped, label+": "+e.CIDR)
+			continue
+		}
+		var until time.Time
+		if e.ExpiresAt != nil {
+			until = *e.ExpiresAt
+		}
+		// The same range twice: the block that lasts longer counts
+		if old, ok := set.ranges[prefix]; ok && (old.IsZero() || (!until.IsZero() && until.Before(old))) {
+			continue
+		}
+		set.ranges[prefix] = until
+		family := 0
+		if prefix.Addr().Is6() {
+			family = 1
+		}
+		if !seen[family][prefix.Bits()] {
+			seen[family][prefix.Bits()] = true
+			set.lengths[family] = append(set.lengths[family], prefix.Bits())
+		}
+	}
+	return set, skipped
+}
+
+func (p *prefixSet) contains(addr netip.Addr, now time.Time) bool {
+	family := 0
+	if addr.Is6() {
+		family = 1
+	}
+	for _, bits := range p.lengths[family] {
+		prefix, err := addr.Prefix(bits)
+		if err != nil {
+			continue
+		}
+		if until, ok := p.ranges[prefix]; ok && (until.IsZero() || now.Before(until)) {
+			return true
+		}
+	}
+	return false
+}
+
+// blocked reports whether a blocklist of the policy refuses the address.
+func (p compiledPolicy) blocked(addr netip.Addr, now time.Time) bool {
+	for _, list := range p.blocklists {
+		if list.contains(addr, now) {
+			return true
+		}
+	}
+	return false
 }
 
 // Store holds the last allowlists received and decides from them. Safe for concurrent use.
@@ -177,7 +261,7 @@ func (s *Store) UsesSignIn(policy string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	return p.resourceID, p.mode != ModeIP
+	return p.resourceID, p.mode == ModeIdentity || p.mode == ModeEither || p.mode == ModeBoth
 }
 
 // VerifyToken checks a token's signature and expiry with the current keys.
@@ -187,9 +271,21 @@ func (s *Store) VerifyToken(token string, now time.Time) (*TokenClaims, error) {
 	return verifyToken(token, s.keys, now)
 }
 
-// Replace swaps in a new set of policies and counts as a successful sync. Entries that do not
-// parse are skipped and returned, so one bad row cannot take a whole policy down.
+// Replace swaps in a new set of policies without blocklists and counts as a successful sync.
 func (s *Store) Replace(policies []Policy, now time.Time) (skipped []string) {
+	return s.ReplaceAll(policies, nil, now)
+}
+
+// ReplaceAll swaps in a new set of policies and the blocklists they refer to, and counts as a
+// successful sync. Entries that do not parse are skipped and returned, so one bad row cannot take
+// a whole policy down.
+func (s *Store) ReplaceAll(policies []Policy, blocklists []Blocklist, now time.Time) (skipped []string) {
+	lists := make(map[string]*prefixSet, len(blocklists))
+	for _, b := range blocklists {
+		set, bad := newPrefixSet(b.Entries, "blocklist "+b.ID)
+		lists[b.ID] = set
+		skipped = append(skipped, bad...)
+	}
 	compiled := make(map[string]compiledPolicy, len(policies))
 	for _, p := range policies {
 		cp := compiledPolicy{
@@ -200,9 +296,17 @@ func (s *Store) Replace(policies []Policy, now time.Time) (skipped []string) {
 			identities:   make(map[string]Identity, len(p.Identities)),
 		}
 		switch cp.mode {
-		case ModeIdentity, ModeEither, ModeBoth:
+		case ModeIdentity, ModeEither, ModeBoth, ModeOpen:
 		default:
 			cp.mode = ModeIP
+		}
+		for _, id := range p.BlocklistIDs {
+			if set, ok := lists[id]; ok {
+				cp.blocklists = append(cp.blocklists, set)
+			} else {
+				cp.missingBlocklist = true
+				skipped = append(skipped, p.Name+": blocklist "+id+" was not sent")
+			}
 		}
 		for _, id := range p.Identities {
 			cp.identities[id.SessionID] = id
@@ -240,6 +344,8 @@ func (s *Store) Replace(policies []Policy, now time.Time) (skipped []string) {
 		if existing, ok := compiled[p.Name]; ok {
 			cp.entries = append(existing.entries, cp.entries...)
 			cp.headerRules = append(existing.headerRules, cp.headerRules...)
+			cp.blocklists = append(existing.blocklists, cp.blocklists...)
+			cp.missingBlocklist = cp.missingBlocklist || existing.missingBlocklist
 		}
 		compiled[p.Name] = cp
 	}
@@ -295,6 +401,26 @@ func (s *Store) DecideHTTP(policy string, addr netip.Addr, haveAddr bool, token 
 	p, ok := s.policies[policy]
 	if !ok {
 		return Decision{Status: http.StatusForbidden, Reason: ReasonUnknownPolicy}
+	}
+
+	// Blocklists come before everything else, and before the staleness rule: an address the last
+	// copy blocks stays blocked while EntryGuard is unreachable (a timed block still ends on time).
+	if len(p.blocklists) > 0 || p.missingBlocklist || p.mode == ModeOpen {
+		if !haveAddr {
+			// Whether the caller is blocked cannot be told, so nothing else it presents counts
+			return Decision{Status: http.StatusForbidden, Reason: ReasonNoClientIP}
+		}
+		if p.missingBlocklist {
+			return Decision{Status: http.StatusServiceUnavailable, Reason: ReasonNotReady}
+		}
+		if p.blocked(addr.Unmap(), now) {
+			return Decision{Status: http.StatusForbidden, Reason: ReasonBlocked}
+		}
+	}
+	if p.mode == ModeOpen {
+		// A public site is not taken down because EntryGuard cannot be reached: the last copy of
+		// the blocklist keeps being enforced, and on_stale does not apply
+		return Decision{Allowed: true, Status: http.StatusOK, Reason: ReasonAllowed}
 	}
 	if now.Sub(s.lastSynced) > p.maxStale {
 		// The copy is too old to trust: a revoke may be missing from it. The policy says which way to fail.

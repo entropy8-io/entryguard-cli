@@ -130,6 +130,8 @@ func (s *Server) handleAuthz(w http.ResponseWriter, r *http.Request) {
 			body.Message = "This address is not allowed. Start an EntryGuard session to get access."
 		case ReasonSignInRequired:
 			body.Message = "Sign in with EntryGuard to get access."
+		case ReasonBlocked:
+			body.Message = "This address is blocked."
 		}
 		s.logDenial(body)
 	}

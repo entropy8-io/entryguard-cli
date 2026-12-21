@@ -66,7 +66,7 @@ func (s *Syncer) SyncOnce() {
 	for _, kid := range s.store.SetSigningKeys(resp.SigningKeys) {
 		log.Printf("[forward-auth] ignored a signing key this agent cannot use: %s", kid)
 	}
-	skipped := s.store.Replace(resp.Policies, s.now())
+	skipped := s.store.ReplaceAll(resp.Policies, resp.Blocklists, s.now())
 	for _, entry := range skipped {
 		log.Printf("[forward-auth] ignored an entry that is not an address or range: %s", entry)
 	}
@@ -74,6 +74,15 @@ func (s *Syncer) SyncOnce() {
 	for _, p := range resp.Policies {
 		entries += len(p.Entries)
 	}
-	log.Printf("[forward-auth] policies updated: %d policies, %d entries (version %s)", len(resp.Policies), entries, resp.Version)
+	blocked := 0
+	for _, b := range resp.Blocklists {
+		blocked += len(b.Entries)
+	}
+	if len(resp.Blocklists) > 0 {
+		log.Printf("[forward-auth] policies updated: %d policies, %d entries, %d blocklists with %d blocked ranges (version %s)",
+			len(resp.Policies), entries, len(resp.Blocklists), blocked, resp.Version)
+	} else {
+		log.Printf("[forward-auth] policies updated: %d policies, %d entries (version %s)", len(resp.Policies), entries, resp.Version)
+	}
 	s.etag = etag
 }
