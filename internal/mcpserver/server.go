@@ -121,6 +121,7 @@ type sessionOut struct {
 	ExpiresAt string               `json:"expiresAt,omitempty"`
 	EndedAt   string               `json:"endedAt,omitempty"`
 	Resources []sessionResourceOut `json:"resources"`
+	Warnings  []string             `json:"warnings,omitempty" jsonschema:"only from start_session: reasons the session will not work as expected although it opened, e.g. the address is on a blocklist; tell the user, retrying does not help"`
 }
 
 type sessionResourceOut struct {
@@ -256,6 +257,15 @@ func (s *server) startSession(_ context.Context, _ *mcp.CallToolRequest, in star
 	if err != nil {
 		return nil, sessionOut{}, err
 	}
+	// Warnings come only with the start answer, never with the reads while waiting
+	var warnings []string
+	for _, w := range session.Warnings {
+		warnings = append(warnings, w.Message)
+	}
+	withWarnings := func(out sessionOut) sessionOut {
+		out.Warnings = warnings
+		return out
+	}
 	if in.Wait == nil || *in.Wait {
 		timeout := defaultWaitTimeout
 		if in.WaitSeconds > 0 {
@@ -266,10 +276,10 @@ func (s *server) startSession(_ context.Context, _ *mcp.CallToolRequest, in star
 			session = settled
 		}
 		if waitErr != nil {
-			return nil, toSessionOut(session), fmt.Errorf("%v; the session is still open — stop it with stop_session if you no longer need it", waitErr)
+			return nil, withWarnings(toSessionOut(session)), fmt.Errorf("%v; the session is still open — stop it with stop_session if you no longer need it", waitErr)
 		}
 	}
-	return nil, toSessionOut(session), nil
+	return nil, withWarnings(toSessionOut(session)), nil
 }
 
 func (s *server) stopSession(_ context.Context, _ *mcp.CallToolRequest, in sessionIDIn) (*mcp.CallToolResult, sessionOut, error) {

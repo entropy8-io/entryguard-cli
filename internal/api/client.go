@@ -99,6 +99,19 @@ type Session struct {
 	// AccessTokens are returned only when a session starts: one per forward-auth policy that
 	// uses sign-in. Send it as the X-EntryGuard-Token header to pass that policy.
 	AccessTokens []AccessToken `json:"accessTokens,omitempty"`
+	// Warnings are returned only when a session starts: it opened, but something will keep it
+	// from working as expected (its address is on a blocklist, which wins where it is enforced).
+	Warnings []SessionWarning `json:"warnings,omitempty"`
+}
+
+type SessionWarning struct {
+	Code          string   `json:"code"`
+	Address       string   `json:"address"`
+	BlocklistName string   `json:"blocklistName,omitempty"`
+	Resources     []string `json:"resources,omitempty"`
+	Elsewhere     bool     `json:"elsewhere,omitempty"`
+	// Message says the same in one English sentence.
+	Message string `json:"message"`
 }
 
 type AccessToken struct {

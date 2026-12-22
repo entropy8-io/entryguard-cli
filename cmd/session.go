@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -89,6 +91,7 @@ to see what you can open.`,
 			if settled != nil {
 				// Tokens come only with the start answer, never with later reads
 				settled.AccessTokens = session.AccessTokens
+				settled.Warnings = session.Warnings
 				session = settled
 			}
 			if waitErr != nil {
@@ -99,6 +102,8 @@ to see what you can open.`,
 			}
 		}
 
+		// On stderr in every format: a script that reads the JSON still shows it in its log
+		printWarnings(os.Stderr, session)
 		if output.Format == "json" {
 			output.PrintJSON(session)
 			return nil
@@ -297,6 +302,14 @@ func resolveSessionID(client *api.Client, input string) (string, error) {
 		return matches[0], nil
 	default:
 		return "", fmt.Errorf("ambiguous session ID '%s' — matches %d sessions", input, len(matches))
+	}
+}
+
+// printWarnings says what will keep an opened session from working, such as an address that is on
+// a blocklist: the session is active and the request is refused all the same.
+func printWarnings(w io.Writer, s *api.Session) {
+	for _, warning := range s.Warnings {
+		fmt.Fprintf(w, "Warning: %s\n", warning.Message)
 	}
 }
 

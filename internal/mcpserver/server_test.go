@@ -51,7 +51,12 @@ func (f *fakeBackend) handler(t *testing.T) http.Handler {
 				return
 			}
 			f.started = append(f.started, body)
-			_ = json.NewEncoder(w).Encode(session("PENDING"))
+			started := session("PENDING")
+			if body["label"] == "from a blocked address" {
+				started.Warnings = []api.SessionWarning{{Code: "ADDRESS_BLOCKED", Address: "203.0.113.9", BlocklistName: "Abusive clients",
+					Resources: []string{"shop"}, Message: "203.0.113.9 is on the blocklist 'Abusive clients'."}}
+			}
+			_ = json.NewEncoder(w).Encode(started)
 		case r.Method == "GET" && r.URL.Path == "/sessions/"+id:
 			f.polls++
 			status := "PENDING"
@@ -203,6 +208,32 @@ func TestStartSessionWaitsForActiveAndMapsTunnels(t *testing.T) {
 	tunnel := resources[1].(map[string]any)
 	if tunnel["connect"] != "edge.entryguard.io:41234" {
 		t.Errorf("tunnel connect %v", tunnel)
+	}
+}
+
+func TestStartSessionKeepsTheBlocklistWarningWhileWaiting(t *testing.T) {
+	backend := &fakeBackend{}
+	cs, done := connect(t, backend)
+	defer done()
+
+	res, out := call(t, cs, "start_session", map[string]any{
+		"resources": []string{"db-sg"}, "duration": "15m", "label": "from a blocked address"})
+	if res.IsError {
+		t.Fatalf("tool error: %s", text(res))
+	}
+	// The status comes from a later read, which carries no warnings
+	if out["status"] != "ACTIVE" {
+		t.Errorf("expected ACTIVE after waiting, got %v", out["status"])
+	}
+	warnings, _ := out["warnings"].([]any)
+	if len(warnings) != 1 || warnings[0] != "203.0.113.9 is on the blocklist 'Abusive clients'." {
+		t.Errorf("warnings %v", out["warnings"])
+	}
+
+	_, plain := call(t, cs, "start_session", map[string]any{
+		"resources": []string{"db-sg"}, "duration": "15m", "label": "claude: test"})
+	if _, present := plain["warnings"]; present {
+		t.Errorf("no warnings expected: %v", plain["warnings"])
 	}
 }
 
